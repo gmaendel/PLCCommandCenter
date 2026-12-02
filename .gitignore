@@ -34,3 +34,6 @@ backups/
 launchd/rendered/
 
 .DS_Store
+
+# Web push VAPID private key (data/vapid_private.pem)
+*.pem

@@ -21,6 +21,8 @@ os.environ.update({
     'TELEGRAM_CHAT_ID': '0',
     'PLCCC_SEED_V1_DEVICES': '1',     # tests use the classic two-device layout
     'PLCCC_IMESSAGE_CHAT': 'Recharge Pump Alarm',
+    'PLCCC_IMESSAGE': 'on',           # iMessage code paths are tested (osascript is mocked) on any OS
+    'PLCCC_VAPID_FILE': os.path.join(TMP, 'vapid_private.pem'),
 })
 logging.disable(logging.INFO)
 APP = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'app')

@@ -43,6 +43,7 @@
 </nav>
 
 <main id="main">
+  <div id="pushAck"></div>
   <div id="banners"></div>
 
   <!-- OVERVIEW -->
@@ -103,6 +104,25 @@
       <p class="muted" id="lockState">Locked. Unlock with the dashboard password to change settings.</p>
       <button class="btn primary" id="unlockBtn2">Unlock</button>
     </div>
+    <div class="card" id="chanCard">
+      <h3>Alert channels</h3>
+      <p class="muted small">Every alarm goes to each channel that is switched on.</p>
+      <div class="list" id="chanList"><div class="empty small">Loading…</div></div>
+    </div>
+    <div class="card" id="pushCard">
+      <div class="card-title-row"><h3>Push notifications</h3><span id="pushBadge"></span></div>
+      <p class="muted small">Free alarm notifications on your phone or computer, straight from this dashboard. No app, account or subscription needed.</p>
+      <div id="pushHint"></div>
+      <div class="imsg-actions" id="pushThisRow">
+        <button class="btn primary" id="pushOn">Turn on alerts on this device</button>
+        <button class="btn ghost" id="pushOff" hidden>Turn off on this device</button>
+      </div>
+      <p class="muted small" id="pushThis"></p>
+      <div class="tg-sub">Devices getting push alerts</div>
+      <div id="pushDevices" class="list"></div>
+      <div class="imsg-actions"><button class="btn ghost" id="pushTest">Send test push</button></div>
+      <p class="muted small" id="pushResult"></p>
+    </div>
     <div class="card" id="thresholdCard">
       <h3>Recharge pump alarm threshold</h3>
       <p class="muted small">Alarm (with escalation) when flow drops below this value.</p>
@@ -162,7 +182,7 @@
     </div>
     <div class="card">
       <h3>Alarm switches</h3>
-      <p class="muted small">Turning a switch off stops that tag's texts and Telegram alerts.</p>
+      <p class="muted small">Turning a switch off stops that tag's texts, push notifications and Telegram alerts.</p>
       <div id="alarmSwitches" class="list"></div>
     </div>
     <div class="card">

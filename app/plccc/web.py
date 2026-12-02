@@ -13,6 +13,9 @@ New (additive):
   GET/PUT/DELETE /api/overview_layout   (customizable Overview cards; stored in data/overview_layout.json)
   GET/POST /api/settings/imessage, POST /api/settings/imessage/check|test, GET /api/requests/<id>
   GET/POST /api/settings/telegram, POST /api/settings/telegram/find|test   (v2.3; token never returned in full)
+  v2.4 web push + channels:
+  GET  /sw.js (service worker, scope /), GET /api/push/config, POST /api/push/subscribe|unsubscribe|resubscribe|test|ack
+  GET  /api/push/devices, PUT/DELETE /api/push/devices/<id>, GET/POST /api/settings/channels
 """
 import ast
 import datetime
@@ -30,7 +33,9 @@ from flask import Flask, jsonify, render_template, render_template_string, reque
 import plccc_settings as settings
 from . import __version__
 from . import db as dbmod
+from . import hostos
 from . import telegram as tgmod
+from . import webpush as wpmod
 
 log = logging.getLogger('plccc.web')
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -270,17 +275,10 @@ _BOOT_TIME = None
 
 
 def _boot_time():
-    """Mac boot time (epoch seconds) from sysctl kern.boottime; cached."""
+    """Host boot time (epoch seconds; sysctl on macOS, GetTickCount64 on Windows, /proc on Linux); cached."""
     global _BOOT_TIME
     if _BOOT_TIME is None:
-        try:
-            import subprocess, re as _re
-            out = subprocess.run(['/usr/sbin/sysctl', '-n', 'kern.boottime'], capture_output=True,
-                                 text=True, timeout=3).stdout
-            m = _re.search(r'sec\s*=\s*(\d+)', out)
-            _BOOT_TIME = float(m.group(1)) if m else 0.0
-        except Exception:
-            _BOOT_TIME = 0.0
+        _BOOT_TIME = hostos.boot_time() or 0.0
     return _BOOT_TIME or None
 
 
@@ -632,13 +630,13 @@ def overview():
                             'port': dev['port'], 'enabled': bool(dev['enabled']), 'description': dev['description'],
                             'connected': _is_recent(last_seen) if last_seen else False, 'last_seen': last_seen,
                             'runtime': rt, 'tags': tags_out})
-        alerts = [dict(r) for r in conn.execute('SELECT id,timestamp,kind,source,text,telegram,imessage,dry_run '
+        alerts = [dict(r) for r in conn.execute('SELECT id,timestamp,kind,source,text,telegram,imessage,webpush,dry_run '
                                                 'FROM alert_log ORDER BY id DESC LIMIT 10')]
         poller = _poller_status(conn)
         out = {'server_time': _utcnow().strftime('%Y-%m-%d %H:%M:%S'), 'version': __version__,
                'dry_run': settings.DRY_RUN, 'threshold_gpm': thr, 'poller': poller, 'uptime': _uptimes(poller),
                'active_alarms': active, 'devices': devices, 'recent_alerts': alerts,
-               'ack_pending': os.path.exists(settings.ACK_FILE),
+               'ack_pending': os.path.exists(settings.ACK_FILE), 'host_os': hostos.OS_LABEL,
                'layout': _layout_payload(conn)}
         conn.close()
         return jsonify(out)
@@ -862,8 +860,10 @@ def _enqueue(conn, kind, payload):
 
 def _imessage_state(conn):
     name = dbmod.imessage_chat(conn=conn)
+    available, reason = hostos.imessage_support()
     out = {'chat_name': name, 'default': settings.IMESSAGE_CHAT, 'is_default': name == settings.IMESSAGE_CHAT,
-           'check': None, 'test': None}
+           'check': None, 'test': None, 'available': available, 'reason': reason,
+           'enabled': str(dbmod.get_setting('imessage_enabled', '1', conn=conn)) != '0'}
     for kind in ('imessage_check', 'imessage_test'):
         for r in conn.execute('SELECT id FROM service_requests WHERE kind=? ORDER BY id DESC LIMIT 5', (kind,)):
             row = _request_row(conn, r['id'])
@@ -1091,6 +1091,276 @@ def test_telegram():
     return jsonify({'results': results, 'ok': all(r['ok'] for r in results)})
 
 
+# ── Alert channels (v2.4) ────────────────────────────────────────────────────
+def _channels_state(conn):
+    available, reason = hostos.imessage_support()
+    tg = tgmod.load_config(conn=conn)
+    n = conn.execute('SELECT COUNT(*) FROM push_subscriptions').fetchone()[0]
+    return {'host_os': hostos.OS_LABEL,
+            'imessage': {'available': available, 'reason': reason,
+                         'enabled': available and str(dbmod.get_setting('imessage_enabled', '1', conn=conn)) != '0',
+                         'chat_name': dbmod.imessage_chat(conn=conn)},
+            'webpush': {'available': wpmod.library_available(), 'enabled': wpmod.enabled(conn=conn), 'devices': n},
+            'telegram': {'available': True, 'enabled': tg['enabled'], 'configured': bool(tg['token'] and tg['chats'])}}
+
+
+@app.route('/api/settings/channels', methods=['GET'])
+def get_channels():
+    try:
+        conn = get_conn()
+        out = _channels_state(conn)
+        conn.close()
+        return jsonify(out)
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+
+@app.route('/api/settings/channels', methods=['POST'])
+def set_channels():
+    """{password, imessage?: bool, webpush?: bool, telegram?: bool} -> switch alert channels on/off."""
+    data = request.get_json(silent=True)
+    auth = check_password(data)
+    if not auth:
+        return unauthorized(auth)
+    data = data or {}
+    try:
+        conn = get_conn()
+        if 'imessage' in data:
+            if data['imessage'] and not hostos.imessage_support()[0]:
+                conn.close()
+                return jsonify({'error': hostos.imessage_support()[1]}), 400
+            dbmod.set_setting('imessage_enabled', '1' if data['imessage'] else '0', conn=conn)
+        if 'webpush' in data:
+            dbmod.set_setting('webpush_enabled', '1' if data['webpush'] else '0', conn=conn)
+        if 'telegram' in data:
+            dbmod.set_setting('telegram_enabled', '1' if data['telegram'] else '0', conn=conn)
+        out = _channels_state(conn)
+        conn.close()
+        log.info('Alert channels set from %s: imessage=%s webpush=%s telegram=%s', _client_ip(),
+                 out['imessage']['enabled'], out['webpush']['enabled'], out['telegram']['enabled'])
+        return jsonify(out)
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+
+# ── Web push (v2.4) ──────────────────────────────────────────────────────────
+# push_sender is swapped out by tests; None -> pywebpush to the real push services.
+push_sender = None
+PUSH_TEST_COOLDOWN_S = 10
+_push_lock = threading.Lock()
+_push_last = {}
+
+
+def _origin():
+    """Public origin as the browser sees it (Cloudflare tunnel sets X-Forwarded-Proto)."""
+    proto = (request.headers.get('X-Forwarded-Proto') or request.scheme or 'http').split(',')[0].strip()
+    if request.headers.get('CF-Visitor', '').find('https') >= 0:
+        proto = 'https'
+    return '%s://%s' % (proto, request.host)
+
+
+@app.route('/sw.js')
+def service_worker():
+    resp = send_from_directory(app.static_folder, 'sw.js', mimetype='application/javascript')
+    resp.headers['Cache-Control'] = 'no-cache'
+    resp.headers['Service-Worker-Allowed'] = '/'
+    return resp
+
+
+@app.route('/api/push/config', methods=['GET'])
+def push_config():
+    try:
+        conn = get_conn()
+        out = {'available': wpmod.library_available(), 'enabled': wpmod.enabled(conn=conn),
+               'devices': conn.execute('SELECT COUNT(*) FROM push_subscriptions').fetchone()[0],
+               'public_key': None, 'origin': _origin()}
+        conn.close()
+        if out['available']:
+            out['public_key'] = wpmod.public_key()
+        return jsonify(out)
+    except Exception as e:
+        log.exception('push config failed')
+        return jsonify({'error': str(e)}), 500
+
+
+@app.route('/api/push/devices', methods=['GET'])
+def push_devices():
+    try:
+        conn = get_conn()
+        out = wpmod.list_devices(conn)
+        conn.close()
+        return jsonify(out)
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+
+@app.route('/api/push/subscribe', methods=['POST'])
+def push_subscribe():
+    """{password, subscription: PushSubscription.toJSON(), name} -> store this device (upsert by endpoint)."""
+    data = request.get_json(silent=True)
+    auth = check_password(data)
+    if not auth:
+        return unauthorized(auth)
+    data = data or {}
+    try:
+        conn = get_conn()
+        try:
+            dev_id, new = wpmod.save_subscription(conn, data.get('subscription'), data.get('name'),
+                                                  request.headers.get('User-Agent', ''))
+        except ValueError as e:
+            conn.close()
+            return jsonify({'error': str(e)}), 400
+        wpmod.remember_origin(_origin(), conn=conn)
+        devices = wpmod.list_devices(conn)
+        conn.close()
+        log.info('Push device %s %r %s from %s', dev_id, wpmod.clean_name(data.get('name')),
+                 'subscribed' if new else 'updated', _client_ip())
+        return jsonify({'ok': True, 'id': dev_id, 'new': new, 'devices': devices})
+    except Exception as e:
+        log.exception('push subscribe failed')
+        return jsonify({'error': str(e)}), 500
+
+
+@app.route('/api/push/unsubscribe', methods=['POST'])
+def push_unsubscribe():
+    """{endpoint}: a device removing itself. Knowing the (secret) endpoint URL is the proof; no password."""
+    ep = (request.get_json(silent=True) or {}).get('endpoint')
+    if not isinstance(ep, str) or not ep:
+        return jsonify({'error': 'endpoint required'}), 400
+    try:
+        conn = get_conn()
+        n = conn.execute('DELETE FROM push_subscriptions WHERE endpoint=?', (ep,)).rowcount
+        conn.close()
+        return jsonify({'ok': True, 'removed': n})
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+
+@app.route('/api/push/resubscribe', methods=['POST'])
+def push_resubscribe():
+    """Service worker 'pushsubscriptionchange': {old_endpoint, subscription}. Only replaces a known endpoint."""
+    data = request.get_json(silent=True) or {}
+    old = data.get('old_endpoint')
+    try:
+        ep, p256, a = wpmod.validate_subscription(data.get('subscription'))
+    except ValueError as e:
+        return jsonify({'error': str(e)}), 400
+    try:
+        conn = get_conn()
+        row = conn.execute('SELECT id FROM push_subscriptions WHERE endpoint=?', (old,)).fetchone() if old else None
+        if not row:
+            conn.close()
+            return jsonify({'error': 'Unknown device - turn alerts on again from Settings'}), 404
+        conn.execute('DELETE FROM push_subscriptions WHERE endpoint=? AND id<>?', (ep, row['id']))
+        conn.execute('UPDATE push_subscriptions SET endpoint=?, p256dh=?, auth=?, fail_count=0, last_error=NULL WHERE id=?',
+                     (ep, p256, a, row['id']))
+        conn.close()
+        log.info('Push device %s renewed its subscription', row['id'])
+        return jsonify({'ok': True, 'id': row['id']})
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+
+@app.route('/api/push/devices/<int:dev_id>', methods=['PUT'])
+def push_rename(dev_id):
+    data = request.get_json(silent=True)
+    auth = check_password(data)
+    if not auth:
+        return unauthorized(auth)
+    try:
+        conn = get_conn()
+        n = conn.execute('UPDATE push_subscriptions SET name=? WHERE id=?',
+                         (wpmod.clean_name((data or {}).get('name')), dev_id)).rowcount
+        devices = wpmod.list_devices(conn)
+        conn.close()
+        if not n:
+            return jsonify({'error': 'Not found'}), 404
+        return jsonify({'ok': True, 'devices': devices})
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+
+@app.route('/api/push/devices/<int:dev_id>', methods=['DELETE'])
+def push_remove(dev_id):
+    data = request.get_json(silent=True)
+    auth = check_password(data)
+    if not auth:
+        return unauthorized(auth)
+    try:
+        conn = get_conn()
+        n = conn.execute('DELETE FROM push_subscriptions WHERE id=?', (dev_id,)).rowcount
+        devices = wpmod.list_devices(conn)
+        conn.close()
+        if not n:
+            return jsonify({'error': 'Not found'}), 404
+        log.info('Push device %s removed from %s', dev_id, _client_ip())
+        return jsonify({'ok': True, 'devices': devices})
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+
+@app.route('/api/push/test', methods=['POST'])
+def push_test():
+    """{password, id?} -> send a test notification now to every device (or one). Works while push alerts are off."""
+    data = request.get_json(silent=True)
+    auth = check_password(data)
+    if not auth:
+        return unauthorized(auth)
+    data = data or {}
+    ids = None
+    if data.get('id') is not None:
+        try:
+            ids = [int(data['id'])]
+        except (TypeError, ValueError):
+            return jsonify({'error': 'bad id'}), 400
+    now = time.time()
+    with _push_lock:
+        last = _push_last.get('test')
+        if last is not None and now - last < PUSH_TEST_COOLDOWN_S:
+            return jsonify({'error': 'A test was just sent - wait %ds' % (int(PUSH_TEST_COOLDOWN_S - (now - last)) + 1)}), 429
+        _push_last['test'] = now
+    payload = wpmod.build_payload(wpmod.TEST_BODY, kind='test', source='')
+    try:
+        results = wpmod.send_all(payload, ids=ids, sender=push_sender, ttl=600)
+    except wpmod.PushUnavailable as e:
+        return jsonify({'error': str(e)}), 503
+    except Exception as e:
+        log.exception('push test failed')
+        return jsonify({'error': str(e)}), 500
+    log.info('Push test from %s: %s', _client_ip(), wpmod.summarize(results))
+    return jsonify({'ok': bool(results) and all(r['status'] == 'ok' for r in results), 'results': results,
+                    'summary': wpmod.summarize(results)})
+
+
+@app.route('/api/push/ack', methods=['POST'])
+def push_ack():
+    """{token}: acknowledge from a notification (signed, expiring token in the push; no password)."""
+    token = (request.get_json(silent=True) or {}).get('token')
+    ip = _client_ip()
+    with _fail_lock:
+        if len([t for t in _failures.get(ip, []) if time.time() - t < FAIL_WINDOW]) >= MAX_FAILS:
+            return jsonify({'error': 'Too many attempts, try again later'}), 429
+    aid = wpmod.check_ack_token(token)
+    if aid is None:
+        with _fail_lock:
+            _failures.setdefault(ip, []).append(time.time())
+        return jsonify({'error': 'This acknowledge link has expired. Open the dashboard and use Acknowledge there.'}), 403
+    try:
+        conn = get_conn()
+        pending = conn.execute(
+            "SELECT COUNT(*) FROM tag_alarm_state s JOIN tags t ON t.id=s.tag_id "
+            "WHERE s.active=1 AND COALESCE(s.acked,0)=0 AND t.alarm_config LIKE '%\"escalating\"%'").fetchone()[0]
+        conn.close()
+        if not pending:
+            return jsonify({'ok': True, 'acked': False, 'message': 'Nothing to acknowledge - the alarm is already '
+                                                                     'acknowledged or cleared.'})
+        open(settings.ACK_FILE, 'a').close()
+        log.info('alarm acknowledged from a push notification (alert %s, %s)', aid, ip)
+        return jsonify({'ok': True, 'acked': True, 'message': 'Acknowledged - escalations silenced.'})
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
+
+
 @app.route('/api/requests/<int:rid>', methods=['GET'])
 def get_request(rid):
     try:
@@ -1161,7 +1431,10 @@ def main():
     ap.add_argument('--host', default=settings.DASHBOARD_HOST)
     ap.add_argument('--port', type=int, default=settings.DASHBOARD_PORT)
     ap.add_argument('--dev', action='store_true', help='Flask dev server instead of waitress')
+    ap.add_argument('--log-file', default=None, help='rotating log file (same as PLCCC_LOG_FILE; used by Windows services)')
     args = ap.parse_args()
+    if args.log_file:
+        os.environ['PLCCC_LOG_FILE'] = args.log_file
     fmt = '%(asctime)s [%(levelname)s] %(name)s %(message)s'
     path = os.environ.get('PLCCC_LOG_FILE')
     if path:

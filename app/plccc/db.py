@@ -125,6 +125,13 @@ def migrate(conn):
         id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, payload TEXT,
         status TEXT DEFAULT 'pending', result TEXT, created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
         done_at DATETIME DEFAULT NULL)''')
+    # v2.4: web push subscriptions (one row per browser/device) + per-alert push status
+    conn.execute('''CREATE TABLE IF NOT EXISTS push_subscriptions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, endpoint TEXT NOT NULL UNIQUE, p256dh TEXT NOT NULL,
+        auth TEXT NOT NULL, name TEXT DEFAULT '', user_agent TEXT DEFAULT '',
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP, last_ok DATETIME DEFAULT NULL,
+        last_error TEXT DEFAULT NULL, fail_count INTEGER DEFAULT 0)''')
+    _add_column(conn, 'alert_log', 'webpush', 'TEXT DEFAULT NULL')
     conn.execute('CREATE INDEX IF NOT EXISTS idx_tag_readings_tag_ts ON tag_readings(tag_id, timestamp)')
     conn.execute('CREATE INDEX IF NOT EXISTS idx_flow_log_ts ON flow_log(timestamp)')
     conn.execute('CREATE INDEX IF NOT EXISTS idx_aquifer_log_ts ON aquifer_log(timestamp)')

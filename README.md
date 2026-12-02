@@ -1,8 +1,10 @@
 # PLC Command Center
 
-A small, self-hosted **PLC monitoring dashboard and alarm notifier** that runs on a Mac mini.
-It polls your PLCs read-only, keeps history and trend charts, and sends alarms to an **iMessage
-group** and/or **Telegram**. Anyone in the iMessage group can acknowledge an alarm just by replying.
+A small, self-hosted **PLC monitoring dashboard and alarm notifier** that runs on a Mac mini, a
+Windows PC or in Docker. It polls your PLCs read-only, keeps history and trend charts, and sends alarms
+to an **iMessage group** (Mac only), as free **push notifications** to your phone or computer (no app or
+subscription), and/or to **Telegram**. Alarms can be acknowledged by replying in the iMessage group or
+by tapping the push notification.
 
 Built for farm and small-plant use (pumps, tanks, wells, generators) where a full SCADA system is overkill.
 
@@ -25,9 +27,9 @@ Built for farm and small-plant use (pumps, tanks, wells, generators) where a ful
   - Low/high limits per tag, with a one-time alert and a CLEAR message when the value returns.
   - Optional escalating alarm (Alarm, then Escalation, then Final warning) that stops when acknowledged.
   - COMM LOSS / RECOVERY alerts when a device stops or starts answering.
-  - **iMessage** (via Messages.app) and **Telegram** (Bot API, one or more chats). Duplicate texts are suppressed.
-  - **Acknowledge** by replying in the iMessage group or with the dashboard button.
-- **Two launchd services**: the poller/alerter and the dashboard. A dashboard crash never stops alarms.
+  - **iMessage** (via Messages.app, macOS only), **Web Push** notifications (free W3C push to iPhone 16.4+ home-screen app, Android, desktop Chrome/Edge/Firefox/Safari; no third-party service) and **Telegram** (Bot API, one or more chats). Each channel has an on/off switch. Duplicate texts are suppressed.
+  - **Acknowledge** by replying in the iMessage group, from a push notification, or with the dashboard button.
+- **Two services**: the poller/alerter and the dashboard (launchd on macOS, NSSM or Task Scheduler on Windows, two containers in Docker). A dashboard crash never stops alarms.
 - **SQLite storage** with automatic retention. No cloud account is needed.
 
 ## Quick start
@@ -47,6 +49,13 @@ The installer is safe to re-run, and re-running it is also how you update. It ta
 - Opening Messages and the dashboard at the end.
 
 Then add your PLCs under **Devices** at `http://<mac-ip>:8085`.
+
+**Windows:** install Python 3.12, then in an Administrator PowerShell in the project folder run
+`powershell -ExecutionPolicy Bypass -File scripts\install.ps1` (details in [docs/SETUP.md](docs/SETUP.md#11-installing-on-windows)).
+**Docker:** copy `.env.example` to `.env`, set `DASHBOARD_PASSWORD`, then `docker compose up -d --build`.
+
+**Push notifications** need an `https://` address (e.g. a free Cloudflare tunnel, see the setup guide).
+Then open it on your phone (iPhone: add it to the home screen first) → Settings → *Turn on alerts on this device*.
 
 From a cloned or unzipped copy, run `./install.sh` instead. `./install.sh --help` lists the options:
 `--dir`, `--port`, `--yes` with `--password-file`, `--no-power`, `--dry-run` and `--uninstall`.
@@ -100,8 +109,8 @@ Most settings are made on the dashboard (devices, tags, limits, iMessage group, 
 See `.env.example` for the rest. Logs are in `logs/`, data in `data/pump_data.db`, and backups go to
 `backups/` via `scripts/export_data.sh`.
 
-> The dashboard is meant for your local network. To reach it from outside, use a VPN such as Tailscale
-> rather than forwarding port 8085.
+> Never forward port 8085 on your router. To reach the dashboard from outside (and to get the
+> `https://` address push notifications need), use a Cloudflare tunnel or a VPN such as Tailscale.
 
 ## Development
 
@@ -114,3 +123,12 @@ scripts/dryrun_smoke.sh 300        # poll real PLCs read-only in dry-run on a fr
 ## License
 
 [MIT](LICENSE) © 2026 Greg Maendel
+v2.4: `GET /sw.js`, `GET /api/push/config`, `GET /api/push/devices`, `POST /api/push/subscribe`
+(password), `PUT|DELETE /api/push/devices/<id>` (password), `POST /api/push/test` (password),
+`POST /api/push/unsubscribe` / `resubscribe` (endpoint is the proof), `POST /api/push/ack` (signed
+token), `GET|POST /api/settings/channels` (`{imessage, webpush, telegram}`; POST needs the password).
+
+**Windows / Docker (v2.4):** the core has no macOS-only assumptions any more (iMessage and `sysctl` sit
+behind `plccc/hostos.py`; the ack file uses the temp folder on Windows). `scripts/install.ps1` sets up
+the venv and registers `PLCCC-Poller` / `PLCCC-Web` as NSSM services or startup scheduled tasks;
+`Dockerfile` + `docker-compose.yml` run the same two processes in containers. See docs/SETUP.md §10-11.

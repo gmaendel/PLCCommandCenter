@@ -1,8 +1,12 @@
 # Setting up PLC Command Center on your own Mac mini
 
 PLC Command Center watches your PLCs (pumps, tanks, sensors…), keeps charts of the readings, and
-texts you when something goes wrong, by **iMessage** (a group chat) and/or **Telegram**. It runs
-quietly in the background on a Mac mini, and you check on it from any phone or computer on your network.
+alerts you when something goes wrong, by **iMessage** (a group chat), **push notifications** on your
+phone or computer (free, no app or subscription), and/or **Telegram**. It runs quietly in the background
+on a Mac mini, and you check on it from any phone or computer on your network.
+
+> **Windows PC instead of a Mac?** Jump to **[section 11](#11-installing-on-windows)**. Everything works
+> the same except iMessage (Apple only allows that on a Mac); use push notifications and/or Telegram.
 
 This guide assumes no programming experience. Plan on about 30 minutes. Whenever it says
 **Terminal**, open the *Terminal* app (Applications → Utilities → Terminal), paste the line shown,
@@ -171,6 +175,39 @@ The **switch** at the top of the card turns Telegram alarms on and off without l
 Changes take effect immediately; nothing needs restarting. Telegram only *sends* alarms. To
 acknowledge an alarm, reply in the iMessage group or use the dashboard.
 
+## 6b. Push notifications on your phone (free)
+
+Push notifications come straight from the dashboard to your phone or computer, like an app's
+notifications, with no app store, account or monthly fee. They work alongside iMessage and Telegram:
+every alarm goes to every channel that is switched on in **Settings → Alert channels**.
+
+**It needs an `https://` address.** Phones only allow push from secure sites, so open the dashboard
+through your Cloudflare tunnel address (section 10), not `http://192.168.x.x:8085`.
+
+**iPhone / iPad (iOS 16.4 or newer):**
+
+1. Open the dashboard's `https://` address in **Safari**.
+2. Tap **Share** (square with an arrow) → **Add to Home Screen** → **Add**.
+3. Open **PLC Center** from the home screen (not from Safari).
+4. Go to **Settings → Push notifications** and tap **Turn on alerts on this device**. Tap **Allow**
+   when iOS asks, then enter the dashboard password.
+5. Tap **Send test push**. A test notification should arrive within a few seconds.
+
+**Android, Windows, Mac (Chrome, Edge, Firefox, Safari):** open the `https://` address, go to
+**Settings → Push notifications**, tap **Turn on alerts on this device** and allow notifications.
+
+Good to know:
+
+- Each device is listed with **Rename** and **Remove**. A phone that deletes the home-screen icon or
+  turns off notifications is removed automatically the next time an alarm is sent.
+- **Tapping an alarm notification** opens the dashboard with an **Acknowledge** button (on Android and
+  desktop browsers the notification itself has an *Acknowledge* button). That silences escalations,
+  exactly like replying in the iMessage group.
+- Push can't break through **Do Not Disturb / silent mode** the way a phone call can. Keep iMessage or
+  Telegram on as well for alarms you must not miss, or allow PLC Center under Focus settings.
+- The server's push key lives in `data/vapid_private.pem`. Keep it with your backups of `data/`; if it
+  is lost, every device just has to tap **Turn on alerts** again.
+
 ## 7. Add your PLCs
 
 Go to the **Devices** tab, unlock, and tap **+ Device**. Pick the type, give it a name, and enter its
@@ -215,6 +252,8 @@ to Home screen*.)
 | Replies don't acknowledge alarms | Section 5c, Full Disk Access, then restart the poller. |
 | Telegram test fails | Re-check the token (Save token, then Find my chat); make sure the bot is still in the group. |
 | After a Mac restart nothing runs | Turn on automatic login (section 1). |
+| "Turn on alerts" is greyed out | Use the `https://` address; on iPhone open it from the home-screen icon (section 6b). |
+| Test push says sent ✓ but nothing shows | Check the phone's notification settings for PLC Center (and Focus / Do Not Disturb). |
 
 Logs live in `~/PLCCommandCenter/logs/` (`plccc_poller.log` is the most useful). To restart the alarm
 service: `launchctl kickstart -k gui/$(id -u)/com.plccommandcenter.poller`.
@@ -228,5 +267,72 @@ the folder; delete the folder to remove everything).
 **Keep private:** the `.env` file (your password) and the `data/` folder (your readings, devices and
 Telegram token). Never send those to anyone.
 
-**Away from home:** the dashboard is meant for your local network. To reach it from outside, use a VPN
-such as Tailscale rather than opening port 8085 on your router.
+**Away from home:** never open port 8085 on your router. Use a Cloudflare tunnel (section 10, also
+gives you the `https://` address push notifications need) or a VPN such as Tailscale.
+
+## 10. HTTPS with a Cloudflare tunnel (free)
+
+A Cloudflare tunnel gives the dashboard a real `https://` address (needed for push notifications)
+without opening any port on your router. You need a free Cloudflare account and a domain on Cloudflare.
+
+1. Cloudflare dashboard → **Zero Trust → Networks → Tunnels → Create a tunnel** → *Cloudflared* →
+   name it (e.g. `plc`).
+2. Install the connector it shows you on the PLC Command Center computer:
+   - **Mac:** `brew install cloudflared`, then run the `sudo cloudflared service install <token>` line it shows.
+   - **Windows:** download the Windows installer it links (or `winget install --id Cloudflare.cloudflared`),
+     then run the `cloudflared.exe service install <token>` line in an Administrator PowerShell.
+   - **Docker/Linux:** use the `docker run cloudflare/cloudflared … tunnel run --token <token>` line.
+3. **Public Hostname**: subdomain e.g. `plc`, your domain, **Service** `HTTP` → `localhost:8085`.
+4. Open `https://plc.yourdomain.com`. Done: use this address on your phones.
+
+Optional but recommended: add a **Cloudflare Access** policy (Zero Trust → Access → Applications) so
+only your email addresses can open the dashboard. Notifications still arrive (Apple/Google deliver
+them straight to the phone); opening the dashboard or acknowledging from a notification needs a valid
+Access sign-in, so set a long **session duration** (e.g. 1 month) on that application.
+
+## 11. Installing on Windows
+
+Works on Windows 10/11 and Windows Server 2019+. The PC must stay on and be on the same network as the PLCs.
+iMessage is switched off automatically on Windows; alarms go out as push notifications and/or Telegram.
+
+1. **Install Python 3.12** from <https://www.python.org/downloads/windows/>. In the installer tick
+   **Add python.exe to PATH** (the *py launcher* is installed by default).
+2. **Optional but recommended: NSSM** (a free tool that runs programs as Windows services and restarts
+   them if they stop). Download it from <https://nssm.cc/download>, unzip, and copy `win64\nssm.exe` to
+   `C:\Windows\System32` (or pass `-NssmPath C:\path\to\nssm.exe` below). Without NSSM the installer uses
+   Windows Task Scheduler instead (starts at boot as SYSTEM and re-checks every 5 minutes).
+3. **Get the project** into e.g. `C:\PLCCommandCenter` (download the ZIP from GitHub and extract it, or
+   `git clone`).
+4. Open **PowerShell as Administrator** (Start → type *PowerShell* → *Run as administrator*) and run:
+
+   ```
+   cd C:\PLCCommandCenter
+   powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -OpenFirewall
+   ```
+
+   It creates the Python environment, installs the requirements, asks you to choose a dashboard
+   password, creates the database, runs the self-tests, registers two services (**PLCCC-Poller** and
+   **PLCCC-Web**), and checks they are running. `-OpenFirewall` lets other computers on your local
+   network open port 8085 (leave it off if you only use the Cloudflare tunnel).
+5. Open `http://localhost:8085`, add your PLCs (section 7), then set up the Cloudflare tunnel
+   (section 10) and push notifications (section 6b) and/or Telegram (section 6).
+
+Managing it on Windows:
+
+| Task | Command (Administrator PowerShell) |
+|---|---|
+| Restart (NSSM) | `nssm restart PLCCC-Poller` / `nssm restart PLCCC-Web` |
+| Restart (Task Scheduler) | `Stop-ScheduledTask PLCCC-Poller; Start-ScheduledTask PLCCC-Poller` |
+| Logs | `C:\PLCCommandCenter\logs\plccc_poller.log`, `plccc_web.log`, `*.error.log` |
+| Update | replace the files (or `git pull`), run `scripts\install.ps1` again (data and settings are kept) |
+| Remove services | `powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -Uninstall` |
+
+**Don't run two copies against the same PLCs** (e.g. the Mac and a Windows PC at the same time): every
+alarm would be sent twice. Move the `data\` folder (and `.env`) to the new machine instead, then turn
+the old one off.
+
+### Docker (Linux, or Windows/macOS with Docker Desktop)
+
+Also included: `Dockerfile` + `docker-compose.yml` (iMessage off). Copy `.env.example` to `.env`, set
+`DASHBOARD_PASSWORD`, then `docker compose up -d --build`. Data lives in `./data`; the dashboard is on
+port 8085. Put a Cloudflare tunnel in front for `https://`.

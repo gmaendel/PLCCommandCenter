@@ -308,7 +308,7 @@ class FreshInstallTests(unittest.TestCase):
 class VersionTest(unittest.TestCase):
     def test_version(self):
         from plccc import __version__
-        self.assertEqual(__version__, '2.3.0')
+        self.assertGreaterEqual(tuple(int(x) for x in __version__.split('.')), (2, 3, 0))
 
 
 class FullDiskAccessCheckTests(unittest.TestCase):

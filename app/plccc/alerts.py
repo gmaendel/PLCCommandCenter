@@ -1,4 +1,4 @@
-"""Single alerting path for every device: Telegram + iMessage group chat.
+"""Single alerting path for every device: iMessage group chat + Web Push + Telegram.
 
 * PLCCC_DRY_RUN=1: nothing is sent; every alert is logged and stored in alert_log (dry_run=1).
 * Telegram and iMessage each have their own worker thread + queue, so a slow or hung
@@ -7,6 +7,10 @@
   iMessage is reported via Telegram, exactly like v1 pump_monitor (v1 modbus/siemens/ab
   monitors silently ignored iMessage failures; v2 reports them for every device).
 * Identical alert text within DEDUP_WINDOW_S is dropped (guards against double sends).
+* v2.4: Web Push (browser/phone notifications) is a third channel with its own worker. Each channel
+  can be switched off on the Settings page (app_settings imessage_enabled / webpush_enabled /
+  telegram_enabled). iMessage is only available on macOS (hostos.imessage_support); elsewhere it is
+  cleanly reported as 'unavailable' and never runs osascript.
 """
 import datetime
 import logging
@@ -18,7 +22,9 @@ import time
 
 import plccc_settings as settings
 from . import db as dbmod
+from . import hostos
 from . import telegram as tgmod
+from . import webpush as wpmod
 
 log = logging.getLogger('plccc.alerts')
 
@@ -49,7 +55,8 @@ def build_applescript(text, chat_name):
 
 class Alerter:
     def __init__(self, dry_run=None, telegram_token=None, telegram_chat=None, imessage_chat=None,
-                 db_path=None, clock=time.time, http_post=None, run_cmd=None):
+                 db_path=None, clock=time.time, http_post=None, run_cmd=None, push_sender=None,
+                 imessage_available=None):
         self.dry_run = settings.DRY_RUN if dry_run is None else dry_run
         # Explicit token/chat (tests) are fixed; otherwise the Telegram config is read live per send
         # from the Settings page (app_settings), falling back to .env - see plccc.telegram.load_config.
@@ -64,6 +71,9 @@ class Alerter:
         self._lock = threading.Lock()
         self._tq = queue.Queue()
         self._iq = queue.Queue()
+        self._wq = queue.Queue()
+        self._push_sender = push_sender          # tests inject a fake; None -> pywebpush
+        self._imessage_available = imessage_available
         self._threads = []
         self.sent = []           # (channel, text) — used by tests / dry-run introspection
         self._stopping = False
@@ -76,6 +86,18 @@ class Alerter:
             return dbmod.imessage_chat(self.db_path)
         except Exception:
             return settings.IMESSAGE_CHAT
+
+    def imessage_support(self):
+        """-> (available, reason). Tests may force it; otherwise macOS-with-osascript only."""
+        if self._imessage_available is not None:
+            return bool(self._imessage_available), '' if self._imessage_available else 'forced off'
+        return hostos.imessage_support()
+
+    def imessage_enabled(self):
+        try:
+            return str(dbmod.get_setting('imessage_enabled', '1', db_path=self.db_path)) != '0'
+        except Exception:
+            return True
 
     def telegram_config(self):
         """-> (enabled, token, [chat ids]) for this send."""
@@ -107,7 +129,8 @@ class Alerter:
     def _ensure_threads(self):
         alive = [t for t in self._threads if t.is_alive()]
         names = {t.name for t in alive}
-        for name, target in (('alert-telegram', self._telegram_worker), ('alert-imessage', self._imessage_worker)):
+        for name, target in (('alert-telegram', self._telegram_worker), ('alert-imessage', self._imessage_worker),
+                             ('alert-webpush', self._webpush_worker)):
             if name not in names:
                 t = threading.Thread(target=target, name=name, daemon=True)
                 t.start()
@@ -115,10 +138,10 @@ class Alerter:
         self._threads = alive
 
     def healthy(self):
-        return len([t for t in self._threads if t.is_alive()]) == 2
+        return len([t for t in self._threads if t.is_alive()]) == 3
 
     def send(self, text, kind='alarm', source=''):
-        """Queue an alert for Telegram + iMessage. Returns False if de-duplicated."""
+        """Queue an alert for iMessage + Web Push + Telegram. Returns False if de-duplicated."""
         now = self.clock()
         with self._lock:
             for k, ts in list(self._recent.items()):
@@ -130,19 +153,21 @@ class Alerter:
             self._recent[text] = now
         row_id = self._record(kind, source, text)
         if self.dry_run:
-            log.warning('[DRY-RUN] would send %s alert (Telegram + iMessage "%s"):\n%s',
+            log.warning('[DRY-RUN] would send %s alert (Telegram + iMessage "%s" + web push):\n%s',
                         kind, self.imessage_chat, text)
             self.sent.append(('dry-run', text))
             self._update(row_id, 'telegram', 'dry-run')
             self._update(row_id, 'imessage', 'dry-run')
+            self._update(row_id, 'webpush', 'dry-run')
             return True
         self._tq.put((text, row_id))
         self._iq.put((text, row_id))
+        self._wq.put((text, row_id, kind, source))
         return True
 
     def flush(self, timeout=15):
         end = time.time() + timeout
-        while time.time() < end and (self._tq.unfinished_tasks or self._iq.unfinished_tasks):
+        while time.time() < end and (self._tq.unfinished_tasks or self._iq.unfinished_tasks or self._wq.unfinished_tasks):
             time.sleep(0.1)
 
     # ── persistence ──────────────────────────────────────────────────────────
@@ -161,7 +186,7 @@ class Alerter:
             return None
 
     def _update(self, row_id, col, status):
-        if row_id is None or col not in ('telegram', 'imessage'):
+        if row_id is None or col not in ('telegram', 'imessage', 'webpush'):
             return
         try:
             conn = dbmod.connect(self.db_path)
@@ -204,6 +229,9 @@ class Alerter:
         if self.dry_run:
             log.warning('[DRY-RUN] would send iMessage to "%s": %s', chat_name, text)
             return 'dry-run', None
+        available, why = self.imessage_support()
+        if not available:
+            return 'unavailable', why
         script = build_applescript(text, chat_name)
         try:
             result = self._run_cmd(['osascript', '-e', script], capture_output=True, text=True,
@@ -221,6 +249,12 @@ class Alerter:
         if self.dry_run:
             log.warning('[DRY-RUN] would send iMessage: %s', text)
             return 'dry-run'
+        available, _why = self.imessage_support()
+        if not available:
+            return 'unavailable'
+        if not self.imessage_enabled():
+            log.info('iMessage alerts are switched off in Settings; not sent: %s', text[:80])
+            return 'disabled'
         chat = self.imessage_chat
         status, err = self.send_imessage_to(text, chat)
         if status == 'ok':
@@ -240,8 +274,52 @@ class Alerter:
         return 'exception: %s' % err
 
     def _telegram_direct(self, text):
-        # failure notices skip dedup and go straight to the Telegram queue
+        # failure notices skip dedup and go straight to the Telegram + web push queues
         self._tq.put((text, None))
+        self._wq.put((text, None, 'system', ''))
+
+    @staticmethod
+    def push_text(text, kind):
+        """iMessage wording -> notification wording (no 'reply to acknowledge' on a push)."""
+        lines = [ln for ln in (text or '').split('\n') if 'reply to this message to acknowledge' not in ln.lower()]
+        body = '\n'.join(lines).strip()
+        if kind in wpmod.ACK_KINDS:
+            body += '\nTap to open the dashboard and acknowledge.'
+        return body
+
+    def send_webpush_now(self, text, kind='alarm', source='', row_id=None):
+        if self.dry_run:
+            log.warning('[DRY-RUN] would send web push: %s', text)
+            return 'dry-run'
+        try:
+            if not wpmod.enabled(db_path=self.db_path):
+                return 'disabled'
+        except Exception:
+            pass
+        payload = wpmod.build_payload(self.push_text(text, kind), kind=kind, source=source, alert_id=row_id)
+        try:
+            results = wpmod.send_all(payload, db_path=self.db_path, sender=self._push_sender)
+        except wpmod.PushUnavailable as e:
+            return 'unavailable: %s' % e
+        except Exception as e:
+            log.error('web push failed: %s', e)
+            return 'error: %s' % e
+        st = wpmod.summarize(results)
+        if results:
+            log.info('Web push sent (%s): %s', st, text[:80])
+            if any(r['status'] == 'ok' for r in results):
+                self.sent.append(('webpush', text))
+        return st
+
+    def _webpush_worker(self):
+        while True:
+            text, row_id, kind, source = self._wq.get()
+            try:
+                self._update(row_id, 'webpush', self.send_webpush_now(text, kind, source, row_id))
+            except Exception as e:
+                log.error('webpush worker error: %s', e)
+            finally:
+                self._wq.task_done()
 
     def _telegram_worker(self):
         while True:

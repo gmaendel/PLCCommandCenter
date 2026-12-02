@@ -310,3 +310,11 @@ legend { font-weight: 700; font-size: .85rem; padding: 0 6px; }
 .tg-add input { flex: 1; min-width: 0; }
 #tgResult:empty { display: none; }
 #tgResult { margin: 10px 0 0; }
+
+/* v2.4 push notifications + alert channels */
+.row-actions { display: flex; gap: 6px; flex: none; }
+.bad-text { color: var(--bad); }
+#pushHint .banner { display: block; }
+#pushHint ol { margin: 6px 0 0; padding-left: 20px; }
+#pushHint li { margin: 2px 0; }
+#pushAck .banner { align-items: center; }

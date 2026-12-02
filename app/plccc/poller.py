@@ -498,7 +498,10 @@ def main(argv=None):
     ap.add_argument('--once', action='store_true', help='poll every device once, then exit')
     ap.add_argument('--duration', type=float, default=None, help='run for N seconds, then exit (testing)')
     ap.add_argument('--interval', type=float, default=None, help='override poll interval (seconds)')
+    ap.add_argument('--log-file', default=None, help='rotating log file (same as PLCCC_LOG_FILE; used by Windows services)')
     args = ap.parse_args(argv)
+    if args.log_file:
+        os.environ['PLCCC_LOG_FILE'] = args.log_file
     setup_logging()
     sup = Supervisor(interval=args.interval, once=args.once)
 
@@ -507,6 +510,8 @@ def main(argv=None):
         sup.stop_event.set()
     signal.signal(signal.SIGTERM, _stop)
     signal.signal(signal.SIGINT, _stop)
+    if hasattr(signal, 'SIGBREAK'):          # Windows service stop (NSSM sends Ctrl+C / Ctrl+Break)
+        signal.signal(signal.SIGBREAK, _stop)
     sup.run(duration=args.duration)
 
 

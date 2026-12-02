@@ -8,6 +8,7 @@ paths and secrets. No third-party dependency needed.
 import os
 import secrets as _secrets
 import sys
+import tempfile
 
 PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -15,7 +16,7 @@ PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 def _load_env(path):
     if not os.path.exists(path):
         return
-    with open(path, encoding='utf-8') as f:
+    with open(path, encoding='utf-8-sig') as f:    # -sig: tolerate a BOM (Windows Notepad)
         for raw in f:
             line = raw.strip()
             if not line or line.startswith('#') or '=' not in line:
@@ -84,7 +85,19 @@ IMESSAGE_CHAT = _get('PLCCC_IMESSAGE_CHAT', 'Recharge Pump Alarm')
 SEED_V1_DEVICES = _get('PLCCC_SEED_V1_DEVICES', '').strip().lower() in ('1', 'true', 'yes', 'on')
 # The live pump_monitor uses /tmp/pump_ack. A dry-run must never create/delete the
 # live ack file, so dry-run defaults to a separate path.
-ACK_FILE = os.path.expanduser(_get('PLCCC_ACK_FILE') or ('/tmp/pump_ack.dryrun' if DRY_RUN else '/tmp/pump_ack'))
+# Windows has no /tmp: use the system temp folder there (macOS/Linux keep /tmp so v1 tools still see it).
+_TMP = '/tmp' if os.name != 'nt' else tempfile.gettempdir()
+ACK_FILE = os.path.expanduser(_get('PLCCC_ACK_FILE') or os.path.join(_TMP, 'pump_ack.dryrun' if DRY_RUN else 'pump_ack'))
 CHAT_DB_PATH = os.path.expanduser(_get('PLCCC_CHAT_DB', '~/Library/Messages/chat.db'))
 LOG_DIR = os.path.expanduser(_get('PLCCC_LOG_DIR') or os.path.join(PROJECT_DIR, 'logs'))
 WEB_THREADS = int(_get('PLCCC_WEB_THREADS', '8'))
+
+# ── v2.4: alert channels / web push ──────────────────────────────────────────
+# iMessage needs macOS + Messages (AppleScript). auto = on when running on a Mac with osascript,
+# off everywhere else (Windows, Linux, Docker). on/off force it (tests force it on).
+IMESSAGE_MODE = _get('PLCCC_IMESSAGE', 'auto').strip().lower()
+# Web push (VAPID) key file. Generated once on first use; never commit it (data/ is gitignored).
+VAPID_FILE = os.path.expanduser(_get('PLCCC_VAPID_FILE') or os.path.join(DATA_DIR, 'vapid_private.pem'))
+# Contact the push services (Apple/Google/Mozilla) may use; default = the dashboard's https address,
+# learned the first time a device subscribes. Use https://your.host or mailto:you@example.com.
+VAPID_SUBJECT = _get('PLCCC_VAPID_SUBJECT', '').strip()

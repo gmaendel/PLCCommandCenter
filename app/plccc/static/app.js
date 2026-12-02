@@ -617,6 +617,8 @@ function renderSettings() {
   renderLock();
   if (!imsgBusy && (!imsgState || Date.now() - (renderSettings._imsgAt || 0) > 15000)) { renderSettings._imsgAt = Date.now(); loadImessage(); }
   if (!tgBusy && (!tgState || Date.now() - (renderSettings._tgAt || 0) > 15000)) { renderSettings._tgAt = Date.now(); loadTelegram(); }
+  if (!chanBusy && (!chanState || Date.now() - (renderSettings._chAt || 0) > 15000)) { renderSettings._chAt = Date.now(); loadChannels(); }
+  if (!pushBusy && (!pushState || Date.now() - (renderSettings._puAt || 0) > 15000)) { renderSettings._puAt = Date.now(); loadPush(); }
   const ov = state.ov; if (!ov) return;
   // the pump threshold card only matters when an escalating (pump) tag exists - hidden on fresh installs
   $('#thresholdCard').style.display = allTags(ov).some(t => t.escalating) ? '' : 'none';
@@ -632,14 +634,14 @@ function renderSettings() {
   });
   $('#alertLog').innerHTML = (ov.recent_alerts || []).map(a => `
     <div class="li"><div class="main"><div class="s">${fmtTime(a.timestamp)} · ${esc(a.source || '')} · ${esc(a.kind || '')}${a.dry_run ? ' · dry-run' : ''}</div>
-    <div class="alert-text">${esc(a.text)}</div><div class="s">Telegram: ${esc(a.telegram || 'pending')} · iMessage: ${esc(a.imessage || 'pending')}</div></div></div>`).join('') || '<div class="empty small">No alerts recorded yet.</div>';
+    <div class="alert-text">${esc(a.text)}</div><div class="s">iMessage: ${esc(a.imessage || 'pending')} · Push: ${esc(a.webpush || (a.id ? 'pending' : '–'))} · Telegram: ${esc(a.telegram || 'pending')}</div></div></div>`).join('') || '<div class="empty small">No alerts recorded yet.</div>';
   const p = ov.poller || {};
   const info = [['Version', ov.version], ['Mode', ov.dry_run ? 'Dry run (alerts not sent)' : 'Live'],
     ['Poller', p.alive ? `running (pid ${p.pid})` : p.alive === false ? 'NOT reporting' : 'not started'], ['Heartbeat', p.heartbeat ? ago(p.heartbeat) : '–'],
     ['Poller started', p.started_at ? fmtTime(p.started_at) : '–'], ['Server time', fmtTime(ov.server_time)]];
   const up = ov.uptime || {}, at = Date.now();
   const upRow = (k, secs) => `<dt>${k}</dt><dd class="uptime" data-up="${secs == null ? '' : secs}" data-at="${at}">${fmtUptime(secs)}</dd>`;
-  $('#sysInfo').innerHTML = upRow('Mac uptime', up.mac) + upRow('Poller uptime', up.poller) + upRow('Dashboard uptime', up.dashboard)
+  $('#sysInfo').innerHTML = upRow((ov.host_os === 'macOS' ? 'Mac' : (ov.host_os || 'Host')) + ' uptime', up.mac) + upRow('Poller uptime', up.poller) + upRow('Dashboard uptime', up.dashboard)
     + info.map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join('');
 }
 
@@ -669,6 +671,7 @@ function testStatusHtml(st) {
 }
 function renderImessage() {
   const st = imsgState; if (!st) return;
+  $('#imsgCard').hidden = st.available === false;      // Windows / Linux: no Messages app
   const inp = $('#imsgName'); if (document.activeElement !== inp && !imsgBusy) inp.value = st.chat_name;
   $('#imsgStatus').innerHTML = chatStatusHtml(st);
   $('#imsgTest').innerHTML = testStatusHtml(st);
@@ -734,7 +737,7 @@ function renderTelegram() {
 }
 async function tgSave(body, msg) {
   if (tgBusy) return null; tgBusy = true;
-  try { tgState = await authed('/api/settings/telegram', 'POST', body); renderTelegram(); if (msg) toast(msg); return tgState; }
+  try { tgState = await authed('/api/settings/telegram', 'POST', body); renderTelegram(); if (msg) toast(msg); if ('enabled' in body) loadChannels(); return tgState; }
   catch (e) { if (e.message !== 'Locked') toast(e.message, 4000); return null; }
   finally { tgBusy = false; }
 }
@@ -781,6 +784,162 @@ async function tgAction(kind) {
       } catch (e) { $('#tgResult').textContent = e.message === 'Locked' ? '' : e.message; }
     }
   } finally { tgBusy = false; btns.forEach(b => b.disabled = false); }
+}
+
+// ── Alert channels (v2.4) ──────────────────────────────────────────────────
+let chanState = null, chanBusy = false;
+async function loadChannels() {
+  try { chanState = await api('/api/settings/channels'); renderChannels(); } catch (e) { $('#chanList').innerHTML = `<div class="empty small">Could not load: ${esc(e.message)}</div>`; }
+}
+function renderChannels() {
+  const c = chanState; if (!c) return;
+  const row = (key, name, on, avail, sub) => `
+    <div class="li"><div class="main"><div class="t">${name}</div><div class="s">${sub}</div></div>
+    <label class="switch" aria-label="${name} alerts"><input type="checkbox" data-chan="${key}" ${on ? 'checked' : ''} ${avail ? '' : 'disabled'}><span></span></label></div>`;
+  const im = c.imessage, wp = c.webpush, tg = c.telegram;
+  const n = wp.devices;
+  $('#chanList').innerHTML =
+    row('imessage', 'iMessage', im.enabled, im.available, im.available ? (im.enabled ? `Group “${esc(im.chat_name)}” · replies acknowledge` : 'Off') : esc(im.reason)) +
+    row('webpush', 'Push notifications', wp.enabled, wp.available, !wp.available ? 'pywebpush is not installed on the server' : (wp.enabled ? (n ? `${n} device${n === 1 ? '' : 's'}` : 'On · no devices yet (turn it on below)') : 'Off')) +
+    row('telegram', 'Telegram', tg.enabled, true, tg.enabled ? (tg.configured ? 'On' : 'On · not set up yet') : 'Off');
+  $$('[data-chan]').forEach(cb => cb.onchange = async () => {
+    const key = cb.dataset.chan, want = cb.checked;
+    if (!want && !confirm(`Stop sending alarms by ${key === 'imessage' ? 'iMessage' : key === 'webpush' ? 'push notification' : 'Telegram'}?`)) { cb.checked = true; return; }
+    chanBusy = true;
+    try { chanState = await authed('/api/settings/channels', 'POST', {[key]: want}); renderChannels(); toast(want ? 'Turned on' : 'Turned off'); if (key === 'telegram') loadTelegram(); if (key === 'webpush') loadPush(); }
+    catch (e) { cb.checked = !want; if (e.message !== 'Locked') toast(e.message, 4000); }
+    finally { chanBusy = false; }
+  });
+}
+
+// ── Push notifications (v2.4) ──────────────────────────────────────────────
+let pushState = null, pushBusy = false, pushSub = null;
+const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+const isIOS = () => /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const isStandalone = () => window.navigator.standalone === true || (window.matchMedia && matchMedia('(display-mode: standalone)').matches);
+function b64uToBytes(s) { const b = atob(s.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - s.length % 4) % 4)); return Uint8Array.from(b, c => c.charCodeAt(0)); }
+async function sha16(text) {
+  if (!(window.crypto && crypto.subtle)) return null;
+  const h = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(h)).map(b => b.toString(16).padStart(2, '0')).join('').slice(0, 16);
+}
+function guessDeviceName() {
+  const ua = navigator.userAgent;
+  if (/iPhone/.test(ua)) return 'iPhone';
+  if (/iPad/.test(ua) || isIOS()) return 'iPad';
+  if (/Android/.test(ua)) return 'Android phone';
+  const br = /Edg\//.test(ua) ? 'Edge' : /Firefox\//.test(ua) ? 'Firefox' : /Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : 'Browser';
+  const os = /Windows/.test(ua) ? 'Windows' : /Mac OS X/.test(ua) ? 'Mac' : /Linux/.test(ua) ? 'Linux' : '';
+  return (os ? os + ' ' : '') + br;
+}
+async function swReg() {
+  if (!('serviceWorker' in navigator)) return null;
+  try { return await navigator.serviceWorker.register('/sw.js', {scope: '/'}); } catch (e) { return null; }
+}
+async function loadPush() {
+  try {
+    const [cfg, devices] = await Promise.all([api('/api/push/config'), api('/api/push/devices')]);
+    pushState = Object.assign(cfg, {list: devices});
+    pushSub = null; pushState.thisHash = null;
+    if (pushSupported() && window.isSecureContext) {
+      const reg = await navigator.serviceWorker.getRegistration('/');
+      pushSub = reg ? await reg.pushManager.getSubscription() : null;
+      if (pushSub) pushState.thisHash = await sha16(pushSub.endpoint);
+    }
+    renderPush();
+  } catch (e) { $('#pushThis').textContent = 'Could not load: ' + e.message; }
+}
+function pushBlocker() {
+  if (!window.isSecureContext) return `Push needs a secure <b>https://</b> address. Open the dashboard through your Cloudflare (https) address instead of ${esc(location.host)}, then come back here.`;
+  if (isIOS() && !isStandalone()) return `On iPhone and iPad (iOS 16.4 or newer), push only works from the home-screen app:<ol><li>Tap the <b>Share</b> button in Safari.</li><li>Tap <b>Add to Home Screen</b>, then <b>Add</b>.</li><li>Open <b>PLC Center</b> from your home screen, go to Settings, and tap <b>Turn on alerts on this device</b>.</li></ol>`;
+  if (!pushSupported()) return isIOS() ? 'This iOS version does not support web push. Update to iOS 16.4 or newer.' : 'This browser does not support push notifications.';
+  if (Notification.permission === 'denied') return isIOS() ? 'Notifications are blocked for PLC Center. Turn them on in the iPhone Settings app → Notifications → PLC Center.' : 'Notifications are blocked for this site. Allow them in your browser’s site settings, then reload.';
+  return '';
+}
+function renderPush() {
+  const st = pushState; if (!st) return;
+  const block = pushBlocker();
+  const mine = st.thisHash && st.list.find(d => d.endpoint_hash === st.thisHash);
+  $('#pushBadge').innerHTML = !st.available ? '<span class="status-chip bad">Not installed</span>' : !st.enabled ? '<span class="status-chip off">Off</span>'
+    : st.list.length ? `<span class="status-chip ok">${st.list.length} device${st.list.length === 1 ? '' : 's'}</span>` : '<span class="status-chip warn">No devices</span>';
+  $('#pushHint').innerHTML = !st.available ? '<div class="banner warn">The server is missing the pywebpush package. Run the installer again (it installs requirements.txt).</div>'
+    : block ? `<div class="banner info"><div>${block}</div></div>` : (!st.enabled ? '<div class="banner warn">Push alerts are switched off in Alert channels. Devices stay listed but get nothing until you turn it back on.</div>' : '');
+  $('#pushOn').hidden = !!mine; $('#pushOff').hidden = !pushSub;
+  $('#pushOn').disabled = !!block || !st.available;
+  $('#pushThis').innerHTML = mine ? `✓ This device gets alarm notifications as “${esc(mine.name)}”.` : (pushSub ? 'This browser has a subscription the server does not know about. Tap Turn on alerts to register it again.' : '');
+  $('#pushDevices').innerHTML = st.list.map(d => `
+    <div class="li"><div class="main"><div class="t">${esc(d.name)}${d.endpoint_hash === st.thisHash ? ' <span class="status-chip ok">this device</span>' : ''}</div>
+      <div class="s">${esc(d.service)} · added ${fmtTime(d.created_at)}${d.last_ok ? ' · last push ' + ago(d.last_ok) : ''}${d.last_error ? ' · <span class="bad-text">' + esc(d.last_error) + '</span>' : ''}</div></div>
+      <div class="row-actions"><button class="btn ghost small" data-push-rename="${d.id}">Rename</button><button class="btn ghost small" data-push-remove="${d.id}">Remove</button></div></div>`).join('')
+    || '<div class="empty small">No devices yet.</div>';
+  $$('[data-push-rename]').forEach(b => b.onclick = async () => {
+    const d = st.list.find(x => x.id === +b.dataset.pushRename); const name = prompt('Device name', d.name); if (name == null || !name.trim()) return;
+    try { const r = await authed('/api/push/devices/' + d.id, 'PUT', {name: name.trim()}); pushState.list = r.devices; renderPush(); toast('Renamed'); }
+    catch (e) { if (e.message !== 'Locked') toast(e.message); }
+  });
+  $$('[data-push-remove]').forEach(b => b.onclick = async () => {
+    const d = st.list.find(x => x.id === +b.dataset.pushRemove); if (!confirm(`Stop sending push alerts to “${d.name}”?`)) return;
+    try {
+      const r = await authed('/api/push/devices/' + d.id, 'DELETE', {});
+      if (d.endpoint_hash === st.thisHash && pushSub) { try { await pushSub.unsubscribe(); } catch (e) {} }
+      toast('Device removed'); await loadPush(); loadChannels();
+    } catch (e) { if (e.message !== 'Locked') toast(e.message); }
+  });
+}
+async function pushTurnOn() {
+  if (pushBusy) return;
+  // iOS only allows the permission prompt as the direct result of a tap, so ask before anything else.
+  let perm = Notification.permission;
+  if (perm !== 'granted') { try { perm = await Notification.requestPermission(); } catch (e) { perm = 'denied'; } }
+  if (perm !== 'granted') { toast(perm === 'denied' ? 'Notifications were blocked' : 'Notifications not allowed'); renderPush(); return; }
+  pushBusy = true; $('#pushOn').disabled = true;
+  try {
+    await swReg();
+    const reg = await navigator.serviceWorker.ready;
+    let sub = await reg.pushManager.getSubscription();
+    const key = b64uToBytes(pushState.public_key);
+    if (sub && sub.options && sub.options.applicationServerKey) {
+      const cur = new Uint8Array(sub.options.applicationServerKey);
+      if (cur.length !== key.length || cur.some((v, i) => v !== key[i])) { await sub.unsubscribe(); sub = null; }   // server keys changed
+    }
+    if (!sub) sub = await reg.pushManager.subscribe({userVisibleOnly: true, applicationServerKey: key});
+    let name = guessDeviceName();
+    const r = await authed('/api/push/subscribe', 'POST', {subscription: sub.toJSON(), name});
+    toast(r.new ? 'Alerts are on for this device' : 'This device was already on — updated');
+    await loadPush(); loadChannels();
+    $('#pushResult').textContent = 'Tip: tap Send test push to make sure it arrives.';
+  } catch (e) {
+    if (e.message !== 'Locked') toast('Could not turn on alerts: ' + e.message, 5000);
+  } finally { pushBusy = false; renderPush(); }
+}
+async function pushTurnOff() {
+  if (!pushSub || !confirm('Stop push alerts on this device?')) return;
+  const ep = pushSub.endpoint;
+  try { await pushSub.unsubscribe(); } catch (e) {}
+  try { await api('/api/push/unsubscribe', {method: 'POST', body: {endpoint: ep}}); } catch (e) {}
+  toast('Alerts off on this device'); await loadPush(); loadChannels();
+}
+async function pushTestSend() {
+  if (!pushState || !pushState.list.length) { toast('No devices yet — turn alerts on first'); return; }
+  $('#pushResult').textContent = 'Sending…';
+  try {
+    const r = await authed('/api/push/test', 'POST', {});
+    $('#pushResult').innerHTML = r.results.map(x => `${esc(x.name)}: ${x.status === 'ok' ? 'sent ✓' : x.status === 'gone' ? 'expired — removed' : esc(x.status)}`).join('<br>') || 'No devices.';
+    loadPush();
+  } catch (e) { $('#pushResult').textContent = e.message === 'Locked' ? '' : e.message; }
+}
+// Opened from an alarm notification (iPhone has no action buttons): offer a one-tap acknowledge.
+function handleAckLink() {
+  const q = new URLSearchParams(location.search); const token = q.get('ack'); if (!token) return;
+  history.replaceState(null, '', location.pathname + (location.hash || '#overview'));
+  const box = $('#pushAck');
+  box.innerHTML = `<div class="banner bad"><div style="flex:1">🚨 Opened from an alarm notification.</div><button class="btn danger small" id="pushAckBtn">Acknowledge</button><button class="btn ghost small" id="pushAckX">Dismiss</button></div>`;
+  $('#pushAckX').onclick = () => { box.innerHTML = ''; };
+  $('#pushAckBtn').onclick = async () => {
+    try { const r = await api('/api/push/ack', {method: 'POST', body: {token}}); box.innerHTML = `<div class="banner info">${esc(r.message || 'Done')}</div>`; setTimeout(loadOverview, 1200); }
+    catch (e) { box.innerHTML = `<div class="banner warn">${esc(e.message)}</div>`; }
+    setTimeout(() => { box.innerHTML = ''; }, 8000);
+  };
 }
 
 function fmtUptime(secs) {
@@ -830,6 +989,16 @@ function init() {
     const want = $('#tgEnabled').checked;
     if (!(await tgSave({enabled: want}, want ? 'Telegram alerts on' : 'Telegram alerts off'))) $('#tgEnabled').checked = !want;
   };
+  $('#pushOn').onclick = pushTurnOn; $('#pushOff').onclick = pushTurnOff; $('#pushTest').onclick = pushTestSend;
+  if (pushSupported() && window.isSecureContext) {
+    swReg();
+    navigator.serviceWorker.addEventListener('message', e => {
+      const d = e.data || {};
+      if (d.type === 'plccc-push') loadOverview();
+      if (d.type === 'plccc-open' && d.url) location.href = d.url;
+    });
+  }
+  handleAckLink();
   renderLock();
   const start = (location.hash || '').slice(1);
   loadOverview().then(() => show(['overview', 'trends', 'devices', 'settings'].includes(start) ? start : 'overview'));

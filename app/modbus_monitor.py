@@ -6,13 +6,15 @@ Address format in the tags table (1-indexed, matches SCADA tag configurators):
   IRxxxx  = Input Register    (FC 04)
   COxxxx  = Coil              (FC 01)
   DIxxxx  = Discrete Input    (FC 02)
+  HR26.0 / IR10.15 = single bit inside a holding/input register
+                      (bit 0 = least significant bit / LSB, bit 15 = MSB)
 
 Data types:
   INT   – 1 register, signed 16-bit
   WORD  – 1 register, unsigned 16-bit
   DINT  – 2 registers, signed 32-bit
   REAL  – 2 registers, IEEE 754 float
-  BOOL  – 1 coil bit
+  BOOL  – 1 coil bit, or 0/1 from an HR/IR bit address (e.g. HR26.0)
 
 Word order (set per device in the DB):
   word_swap=0  →  high word first (big-endian)  — Modbus standard
@@ -26,6 +28,7 @@ import datetime
 import sqlite3
 import struct
 import logging
+import re
 import subprocess
 import sys
 
@@ -136,28 +139,52 @@ def check_alarm(tag_id, tag_name, device_name, units, value,
         log.info('CLEAR: %s %s = %s %s', device_name, tag_name, value, units)
 
 
+# Optional bit suffix on holding/input registers: HR26.0 / IR10.15
+# Bit 0 = least significant bit (LSB), bit 15 = most significant bit (MSB).
+_MODBUS_BIT_ADDR = re.compile(r'^(HR|IR)(\d+)\.(\d+)$')
+_MODBUS_DOT_ADDR = re.compile(r'^(HR|IR|CO|DI)\d+\.')
+
+
 def parse_address(addr_str):
     """
-    Return (function_code, protocol_register_address).
+    Return (function_code, protocol_register_address, bit_or_None).
     Uses 1-indexed SCADA convention to match tag configurators:
       HR4800 → protocol address 4799  (subtract 1)
       CO5    → protocol address 4
+      HR26.0 → bit 0 (LSB) of holding register 26
     """
     s = addr_str.strip().upper()
+    m = _MODBUS_BIT_ADDR.match(s)
+    if m:
+        prefix, num, bit_s = m.group(1), m.group(2), m.group(3)
+        bit = int(bit_s)
+        if bit > 15:
+            raise ValueError('Modbus bit number must be 0-15, got %d' % bit)
+        fc = 3 if prefix == 'HR' else 4
+        return fc, int(num) - 1, bit
+    if _MODBUS_DOT_ADDR.match(s):
+        raise ValueError(
+            'Invalid Modbus bit address %r (use HR<n>.<bit> or IR<n>.<bit> with bit 0-15; '
+            'bit 0 is the least significant bit)' % addr_str
+        )
     if s.startswith('HR'):
-        return 3, int(s[2:]) - 1
-    elif s.startswith('IR'):
-        return 4, int(s[2:]) - 1
-    elif s.startswith('CO'):
-        return 1, int(s[2:]) - 1
-    elif s.startswith('DI'):
-        return 2, int(s[2:]) - 1
-    else:
-        return 3, int(s) - 1   # bare number → holding register, 1-indexed
+        return 3, int(s[2:]) - 1, None
+    if s.startswith('IR'):
+        return 4, int(s[2:]) - 1, None
+    if s.startswith('CO'):
+        return 1, int(s[2:]) - 1, None
+    if s.startswith('DI'):
+        return 2, int(s[2:]) - 1, None
+    return 3, int(s) - 1, None   # bare number → holding register, 1-indexed
 
 
 def reg_count(data_type):
     return 2 if data_type.upper() in ('REAL', 'DINT') else 1
+
+
+def extract_bit(register_value, bit):
+    """Return 0.0 or 1.0 for the given bit (0 = LSB) of a 16-bit register word."""
+    return float((int(register_value) >> bit) & 1)
 
 
 def decode_value(registers, data_type, word_swap=False):
@@ -246,8 +273,8 @@ def poll_device(dev, tags, conn):
         data_type = tag['data_type'] or 'INT'
 
         try:
-            fc, reg_addr = parse_address(addr_str)
-            count = reg_count(data_type)
+            fc, reg_addr, bit = parse_address(addr_str)
+            count = 1 if bit is not None else reg_count(data_type)
 
             if fc == 3:
                 rr = client.read_holding_registers(address=reg_addr, count=count, slave=unit_id)
@@ -267,6 +294,8 @@ def poll_device(dev, tags, conn):
 
             if fc in (1, 2):
                 value = float(rr.bits[0])
+            elif bit is not None:
+                value = extract_bit(rr.registers[0], bit)
             else:
                 value = decode_value(rr.registers, data_type, word_swap=word_swap)
 

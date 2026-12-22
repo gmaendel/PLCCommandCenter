@@ -31,22 +31,50 @@ class DriverError(Exception):
 
 
 # ── Modbus helpers (from modbus_monitor.py) ──────────────────────────────────
+# Optional bit suffix on holding/input registers: HR26.0 / IR10.15
+# Bit 0 = least significant bit (LSB), bit 15 = most significant bit (MSB).
+_MODBUS_BIT_ADDR = re.compile(r'^(HR|IR)(\d+)\.(\d+)$')
+_MODBUS_DOT_ADDR = re.compile(r'^(HR|IR|CO|DI)\d+\.')
+
+
 def modbus_parse_address(addr_str):
+    """Return (function_code, protocol_register_address, bit_or_None).
+
+    Uses 1-indexed SCADA convention: HR4800 → protocol address 4799.
+    Optional bit on HR/IR only: HR26.0 → bit 0 (LSB) of holding register 26.
+    """
     s = addr_str.strip().upper()
+    m = _MODBUS_BIT_ADDR.match(s)
+    if m:
+        prefix, num, bit_s = m.group(1), m.group(2), m.group(3)
+        bit = int(bit_s)
+        if bit > 15:
+            raise ValueError('Modbus bit number must be 0-15, got %d' % bit)
+        fc = 3 if prefix == 'HR' else 4
+        return fc, int(num) - 1, bit
+    if _MODBUS_DOT_ADDR.match(s):
+        raise ValueError(
+            'Invalid Modbus bit address %r (use HR<n>.<bit> or IR<n>.<bit> with bit 0-15; '
+            'bit 0 is the least significant bit)' % addr_str
+        )
     if s.startswith('HR'):
-        return 3, int(s[2:]) - 1
-    elif s.startswith('IR'):
-        return 4, int(s[2:]) - 1
-    elif s.startswith('CO'):
-        return 1, int(s[2:]) - 1
-    elif s.startswith('DI'):
-        return 2, int(s[2:]) - 1
-    else:
-        return 3, int(s) - 1
+        return 3, int(s[2:]) - 1, None
+    if s.startswith('IR'):
+        return 4, int(s[2:]) - 1, None
+    if s.startswith('CO'):
+        return 1, int(s[2:]) - 1, None
+    if s.startswith('DI'):
+        return 2, int(s[2:]) - 1, None
+    return 3, int(s) - 1, None
 
 
 def modbus_reg_count(data_type):
     return 2 if (data_type or 'INT').upper() in ('REAL', 'DINT') else 1
+
+
+def modbus_extract_bit(register_value, bit):
+    """Return 0.0 or 1.0 for the given bit (0 = LSB) of a 16-bit register word."""
+    return float((int(register_value) >> bit) & 1)
 
 
 def modbus_decode(registers, data_type, word_swap=False):
@@ -265,9 +293,9 @@ class ModbusDriver(BaseDriver):
         out = []
         for tag in tags:
             try:
-                fc, reg = modbus_parse_address(tag['address'])
+                fc, reg, bit = modbus_parse_address(tag['address'])
                 dt = tag['data_type'] or 'INT'
-                count = modbus_reg_count(dt)
+                count = 1 if bit is not None else modbus_reg_count(dt)
                 c = self._client
                 if fc == 3:
                     rr = c.read_holding_registers(address=reg, count=count, slave=unit_id)
@@ -282,6 +310,8 @@ class ModbusDriver(BaseDriver):
                     continue
                 if fc in (1, 2):
                     out.append((float(rr.bits[0]), None))
+                elif bit is not None:
+                    out.append((modbus_extract_bit(rr.registers[0], bit), None))
                 else:
                     out.append((round(modbus_decode(rr.registers, dt, word_swap=word_swap), 4), None))
             except Exception as e:

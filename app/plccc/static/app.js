@@ -6,7 +6,7 @@ const $$ = (s, el = document) => Array.from(el.querySelectorAll(s));
 const esc = s => s == null ? '' : String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const TYPE_LABELS = {allen_bradley_slc:'AB SLC / MicroLogix', allen_bradley_clx:'AB ControlLogix', siemens_s7:'Siemens S7', modbus_tcp:'Modbus TCP', opc_ua:'OPC UA', mqtt:'MQTT'};
 const DEFAULT_PORTS = {allen_bradley_slc:44818, allen_bradley_clx:44818, siemens_s7:102, modbus_tcp:502, opc_ua:4840, mqtt:1883};
-const ADDR_HINTS = {allen_bradley_slc:'e.g. N7:6  F8:2  B3:0', allen_bradley_clx:'e.g. MyTag  Array[0]', siemens_s7:'e.g. DB6.REAL108  DB1.DBX0.0', modbus_tcp:'e.g. HR4800  IR200  CO5  (1-indexed)',
+const ADDR_HINTS = {allen_bradley_slc:'e.g. N7:6  F8:2  B3:0', allen_bradley_clx:'e.g. MyTag  Array[0]', siemens_s7:'e.g. DB6.REAL108  DB1.DBX0.0', modbus_tcp:'e.g. HR4800  IR200  CO5  HR26.0  (1-indexed; bit 0 = LSB)',
   opc_ua:'NodeId, e.g. ns=2;s=Pump.GPM  or  ns=3;i=1002', mqtt:'Topic, e.g. farm/generator/temp'};
 const OPCUA_POLICIES = ['None', 'Basic256Sha256', 'Aes128Sha256RsaOaep', 'Aes256Sha256RsaPss'];
 const CASE_SENSITIVE = {allen_bradley_clx: 1, opc_ua: 1, mqtt: 1};

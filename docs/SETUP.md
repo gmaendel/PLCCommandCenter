@@ -219,7 +219,7 @@ and optional scaling). Within a minute the device shows **online** and values ap
 | **Allen-Bradley SLC / MicroLogix** | PLC IP, e.g. `192.168.1.10` | 44818 | `N7:6`, `F8:2`, `B3:0` |
 | **Allen-Bradley ControlLogix / CompactLogix** | PLC IP | 44818 | tag names: `PumpFlow`, `Tank[0]` |
 | **Siemens S7** (1200/1500/300) | PLC IP; Rack `0`, Slot `1` (S7-300: slot 2) | 102 | `DB6.REAL108`, `DB1.INT4`, `DB1.DBX0.0` |
-| **Modbus TCP** | device IP; *Unit ID* (usually 1) | 502 | `HR4800`, `IR200`, `CO5`, `DI3` (1-based) |
+| **Modbus TCP** | device IP; *Unit ID* (usually 1) | 502 | `HR4800`, `IR200`, `CO5`, `DI3`, `HR26.0` (1-based; bit 0 = LSB) |
 | **OPC UA** | `opc.tcp://192.168.1.50:4840` (+ username/password and security if the server needs it) | 4840 | NodeIds: `ns=2;s=Pump.GPM`, `ns=3;i=1002` |
 | **MQTT** | broker IP or name (+ username/password, TLS if needed) | 1883 (8883 with TLS) | a topic, e.g. `farm/tank/level`, plus an optional JSON path like `data.level` |
 
@@ -228,6 +228,8 @@ Tips:
 - **Siemens S7-1200/1500:** in TIA Portal, allow **PUT/GET** access (CPU → Protection & Security) and turn
   off **Optimized block access** on the data blocks you read.
 - **Modbus:** if 32-bit numbers look scrambled, toggle **Word swap** on the device.
+  To watch one bit inside a holding or input register, use `HR26.0` / `IR10.15`
+  (bit **0** is the least significant bit).
 - **MQTT:** a device shows offline if no message arrives for *Offline if no message for (s)*
   (default 300 s).
 - **Alarms:** in a tag, turn on **Alarm**, then set a **Low alarm (below)** and/or **High alarm (above)**

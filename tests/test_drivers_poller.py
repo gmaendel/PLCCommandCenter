@@ -13,11 +13,37 @@ from plccc import poller as v2poller
 
 class DecodeTests(unittest.TestCase):
     def test_modbus_parse(self):
-        self.assertEqual(drivers.modbus_parse_address('HR4800'), (3, 4799))
-        self.assertEqual(drivers.modbus_parse_address('ir200'), (4, 199))
-        self.assertEqual(drivers.modbus_parse_address('CO5'), (1, 4))
-        self.assertEqual(drivers.modbus_parse_address('DI1'), (2, 0))
-        self.assertEqual(drivers.modbus_parse_address('40001'), (3, 40000))
+        self.assertEqual(drivers.modbus_parse_address('HR4800'), (3, 4799, None))
+        self.assertEqual(drivers.modbus_parse_address('ir200'), (4, 199, None))
+        self.assertEqual(drivers.modbus_parse_address('CO5'), (1, 4, None))
+        self.assertEqual(drivers.modbus_parse_address('DI1'), (2, 0, None))
+        self.assertEqual(drivers.modbus_parse_address('40001'), (3, 40000, None))
+
+    def test_modbus_parse_bit(self):
+        # HR26.0 → same register as HR26 (protocol addr 25), bit 0 = LSB
+        self.assertEqual(drivers.modbus_parse_address('HR26.0'), (3, 25, 0))
+        self.assertEqual(drivers.modbus_parse_address('hr26.15'), (3, 25, 15))
+        self.assertEqual(drivers.modbus_parse_address('IR10.3'), (4, 9, 3))
+        self.assertEqual(drivers.modbus_parse_address('HR26'), (3, 25, None))
+
+    def test_modbus_parse_bit_errors(self):
+        with self.assertRaisesRegex(ValueError, '0-15'):
+            drivers.modbus_parse_address('HR26.16')
+        with self.assertRaisesRegex(ValueError, 'Invalid Modbus bit address'):
+            drivers.modbus_parse_address('HR26.x')
+        with self.assertRaisesRegex(ValueError, 'Invalid Modbus bit address'):
+            drivers.modbus_parse_address('CO5.0')
+        with self.assertRaisesRegex(ValueError, 'Invalid Modbus bit address'):
+            drivers.modbus_parse_address('DI1.1')
+
+    def test_modbus_extract_bit(self):
+        # raw 337 = 0b1_0101_0001 → bits 0,4,6,8 set
+        self.assertEqual(drivers.modbus_extract_bit(337, 0), 1.0)
+        self.assertEqual(drivers.modbus_extract_bit(337, 1), 0.0)
+        self.assertEqual(drivers.modbus_extract_bit(337, 4), 1.0)
+        self.assertEqual(drivers.modbus_extract_bit(337, 8), 1.0)
+        self.assertEqual(drivers.modbus_extract_bit(337, 15), 0.0)
+        self.assertEqual(drivers.modbus_extract_bit(0x8000, 15), 1.0)
 
     def test_modbus_decode(self):
         hi, lo = struct.unpack('>HH', struct.pack('>f', 12.5))
@@ -51,6 +77,71 @@ class DecodeTests(unittest.TestCase):
     def test_only_read_methods(self):
         for cls in drivers.DRIVERS.values():
             self.assertFalse([m for m in dir(cls) if 'write' in m.lower()], cls)
+
+    def test_modbus_driver_bit_read(self):
+        """HR26.0 extracts LSB from the holding register word (337 → bit0=1)."""
+        class FakeRR:
+            def __init__(self, registers=None, bits=None, err=False):
+                self.registers = registers or []
+                self.bits = bits or []
+                self._err = err
+
+            def isError(self):
+                return self._err
+
+        class FakeClient:
+            def __init__(self):
+                self.calls = []
+
+            def read_holding_registers(self, address, count, slave):
+                self.calls.append(('hr', address, count, slave))
+                return FakeRR(registers=[337])
+
+            def read_input_registers(self, address, count, slave):
+                self.calls.append(('ir', address, count, slave))
+                return FakeRR(registers=[0x0004])  # bit 2 set
+
+            def read_coils(self, address, count, slave):
+                self.calls.append(('co', address, count, slave))
+                return FakeRR(bits=[True])
+
+            def read_discrete_inputs(self, address, count, slave):
+                self.calls.append(('di', address, count, slave))
+                return FakeRR(bits=[False])
+
+        row = type('R', (dict,), {'keys': dict.keys})
+        dev = row({'host': '192.0.2.1', 'port': 502, 'unit_id': 1, 'word_swap': 0, 'type': 'modbus_tcp'})
+        d = drivers.ModbusDriver(dev)
+        d._client = FakeClient()
+        tags = [
+            {'address': 'HR26.0', 'data_type': 'BOOL'},
+            {'address': 'HR26.1', 'data_type': 'BOOL'},
+            {'address': 'IR10.2', 'data_type': 'BOOL'},
+            {'address': 'HR4800', 'data_type': 'WORD'},
+            {'address': 'CO5', 'data_type': 'BOOL'},
+        ]
+        out = d.read(tags)
+        self.assertEqual(out, [(1.0, None), (0.0, None), (1.0, None), (337.0, None), (1.0, None)])
+        self.assertEqual(d._client.calls[0], ('hr', 25, 1, 1))  # HR26 → addr 25, count 1 for bit
+        self.assertEqual(d._client.calls[2], ('ir', 9, 1, 1))
+        self.assertEqual(d._client.calls[3], ('hr', 4799, 1, 1))
+
+    def test_modbus_driver_bad_bit_is_tag_error(self):
+        row = type('R', (dict,), {'keys': dict.keys})
+        dev = row({'host': '192.0.2.1', 'port': 502, 'unit_id': 1, 'word_swap': 0, 'type': 'modbus_tcp'})
+        d = drivers.ModbusDriver(dev)
+        d._client = object()  # must not be called
+        out = d.read([{'address': 'HR26.16', 'data_type': 'BOOL'}])
+        self.assertEqual(out[0][0], None)
+        self.assertIn('0-15', out[0][1])
+
+    def test_v1_modbus_monitor_parse_bit(self):
+        import modbus_monitor as mm
+        self.assertEqual(mm.parse_address('HR26.0'), (3, 25, 0))
+        self.assertEqual(mm.parse_address('IR200'), (4, 199, None))
+        self.assertEqual(mm.extract_bit(337, 0), 1.0)
+        with self.assertRaisesRegex(ValueError, '0-15'):
+            mm.parse_address('HR1.99')
 
 
 class FakeAlerter:

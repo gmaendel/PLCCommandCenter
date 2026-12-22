@@ -554,7 +554,7 @@ let selectedDeviceId=null,editingDeviceId=null,editingTagId=null;
 const TYPE_LABELS={allen_bradley_slc:'AB SLC/MicroLogix',allen_bradley_clx:'AB ControlLogix',siemens_s7:'Siemens S7',modbus_tcp:'Modbus TCP'};
 const TYPE_BADGE={allen_bradley_slc:'badge-ab-slc',allen_bradley_clx:'badge-ab-clx',siemens_s7:'badge-siemens',modbus_tcp:'badge-modbus'};
 const TYPE_DEFAULT_PORTS={allen_bradley_slc:44818,allen_bradley_clx:44818,siemens_s7:102,modbus_tcp:502};
-const TYPE_ADDR_HINTS={allen_bradley_slc:'e.g. N7:6  F8:2  B3:0',allen_bradley_clx:'e.g. MyTag  Array[0]',siemens_s7:'e.g. DB6.REAL108  DB1.DBX0.0',modbus_tcp:'e.g. HR4800  IR200  CO5  (1-indexed)'};
+const TYPE_ADDR_HINTS={allen_bradley_slc:'e.g. N7:6  F8:2  B3:0',allen_bradley_clx:'e.g. MyTag  Array[0]',siemens_s7:'e.g. DB6.REAL108  DB1.DBX0.0',modbus_tcp:'e.g. HR4800  IR200  CO5  HR26.0  (1-indexed; bit 0 = LSB)'};
 
 function escHtml(s){if(s==null)return '';return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
 

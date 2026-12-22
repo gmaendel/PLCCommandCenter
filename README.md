@@ -14,7 +14,7 @@ Built for farm and small-plant use (pumps, tanks, wells, generators) where a ful
 
 - **Multi-PLC drivers, read-only.** No driver has a write method.
   - Allen-Bradley SLC 500 / MicroLogix (PCCC over EtherNet/IP) and ControlLogix / CompactLogix (symbolic tags), via [pycomm3](https://github.com/ottowayi/pycomm3)
-  - Modbus TCP (holding/input registers, coils, discrete inputs, word swap), via [pymodbus](https://github.com/pymodbus-dev/pymodbus)
+  - Modbus TCP (holding/input registers, coils, discrete inputs, per-bit `HR26.0` addresses, word swap), via [pymodbus](https://github.com/pymodbus-dev/pymodbus)
   - Siemens S7-300/1200/1500 (`DBn.REAL/INT/DINT/WORD`, bits), via [python-snap7](https://github.com/gijzelaerr/python-snap7)
   - OPC UA (NodeIds, optional username/password and security policy), via [asyncua](https://github.com/FreeOpcUa/opcua-asyncio)
   - MQTT (topic plus optional JSON path, TLS, offline detection), via [paho-mqtt](https://github.com/eclipse/paho.mqtt.python)
